@@ -47,9 +47,9 @@ def verify_zip(data: bytes, tag: str, sha: str) -> None:
         if manifest.get('name') != 'respire' or manifest.get('version') != tag[1:]:
             raise ValueError('Tag does not match plugin manifest')
         hook = archive.read('hooks/respire.py').decode()
-        if not re.search(r'^VERSION = "' + re.escape(tag[1:]) + r'"$', hook, re.M):
+        if not re.search(r'^VERSION = "' + re.escape(tag[1:]) + r'"\r?$', hook, re.M):
             raise ValueError('Tag does not match hook VERSION')
-        for required in ('SYSTEM.md','LICENSE','README.md','skills/respire/SKILL.md','commands/recall.md','commands/store.md','commands/sync.md'):
+        for required in ('SYSTEM.md','LICENSE','README.md','hooks/respire_runtime.py','hooks/respire.config.example.json','skills/respire/SKILL.md','commands/recall.md','commands/store.md','commands/sync.md'):
             archive.read(required)
 
 
@@ -99,11 +99,11 @@ Source commit: {sha}
 
 The ZIP contains only committed files from this exact tag/commit; its comment records the SHA. Recovery never packages the current main in place of an older tag.
 
-Install from the repository using the Kimi Code `/plugins install` instructions in README, then `/reload`. The ZIP preserves the same plugin-root layout for source review/offline distribution. The rsrs engine is a separate dependency.
+Install from the repository using the Kimi Code `/plugins install` instructions in README, then `/reload`. The ZIP preserves the same plugin-root layout for source review/offline distribution. Respire Runtime is a separate host dependency; the zero-dependency Python HTTP client is vendored in hooks/.
 
-Verification: CI runs package validation and isolated credential-guard tests with temporary stub engines, including a required normal-input positive control and a dead-stub negative control. No real rsrs engine, user database or host installation is used. CI tests the workflow revision; recovery packages an existing tag without executing that tag's code.
+Verification: CI runs plugin validation and isolated Runtime HTTP tests, including positive controls, auth/scope failures, all six write tools, Shell placement guards and request-scoped Stop checks. Hook subprocesses are audited to reject child processes, non-fixture connections and direct agent config reads. No live memory library or real host installation is used. Recovery archives the exact existing tag without executing its code.
 
-The real Kimi host, installed interpreter fallback and complete real-engine suite are independently unverified. CI executes only temporary stubs; cleanup tests extract the exact probe_cleanup function and permit forget only through a temporary recording fixture. Product manifest/hook version equality and actual historical receipt compatibility must pass before publication. Credential detection remains heuristic.
+The real Kimi host, installed interpreter selection and live Runtime acceptance remain independently unverified. Credential detection remains heuristic.
 
 sha256 {digest}
 '''
