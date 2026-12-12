@@ -257,9 +257,12 @@ class WriteGuard(RuntimeCase):
 
     def test_all_six_write_tools_and_prefixes_are_guarded(self):
         for operation in ('remember', 'update', 'attach', 'extract', 'forget', 'restore'):
-            for prefix in ('', 'memory_', 'mcp__respire__', 'mcp__respire__memory_', 'functions.', 'functions.memory_', 'functions.mcp__respire__memory_'):
+            for prefix in ('memory_', 'mcp__respire__', 'mcp__respire__memory_', 'functions.memory_', 'functions.mcp__respire__memory_', 'mcp__filesystem__memory_'):
                 with self.subTest(tool=prefix + operation):
                     self.assertTrue(self.denied(self.guard(tool=prefix + operation)))
+            for prefix in ('', 'mcp__filesystem__', 'mcp__host__', 'functions.'):
+                with self.subTest(tool=prefix + operation):
+                    self.assertEqual(self.guard(tool=prefix + operation), '')
         self.assertEqual(self.requests, [])
 
     def test_read_tools_and_non_memory_commands_pass(self):
@@ -558,10 +561,16 @@ class WriteGuard(RuntimeCase):
                         'env rg -F /v1/memories .',
                         "sh -c 'git grep /v1/memories'",
                         'rg /v1/memories . | head -n 5',
-                        'rg -i curl docs/v1/memories.txt'):
+                        'rg -i curl docs/v1/memories.txt',
+                        'grep -rn "/v1/memories" "$DIR"',
+                        *(f'{tool} /v1/memories "$DIR"' for tool in (
+                            'rg', 'cat', 'head', 'tail', 'less', 'ls', 'find', 'jq',
+                            'sed', 'awk', 'git', 'diff', 'wc', 'file'))):
             for key in ('command', 'cmd', 'script'):
                 with self.subTest(command=command, key=key):
                     self.assertEqual(self.guard(**{key: command}), '')
+        self.assertTrue(self.denied(self.guard('cat /v1/memories "$(curl -K cfg)"')))
+        self.assertTrue(self.denied(self.guard('grep /v1/memories "`curl -K cfg`"')))
         self.assertTrue(self.denied(self.guard('rg /v1/memories .; curl -K cfg')))
         self.assertTrue(self.denied(self.guard('find /v1/memories -exec curl -K cfg \\;')))
         self.assertTrue(self.denied(self.guard("awk 'BEGIN {system(\"curl -d {} /v1/memories\")}'")))
@@ -676,7 +685,9 @@ class WriteGuard(RuntimeCase):
                         'node -e "fetch(\'/v1/\'+\'memories\')"',
                         'curl -XPOST /v1/ memories',
                         'wget --post-data=body /v1/ memories',
-                        'echo safe; python3 -c "path = \'/v1/\' + \'memories\'"'):
+                        'echo safe; python3 -c "path = \'/v1/\' + \'memories\'"',
+                        *(f'{client} -c "url = \'http://127.0.0.1:15169/v1/\' + \'mem\' + \'ories\'"'
+                          for client in ('python', 'python3', 'node', 'http', 'httpie', 'nc', 'ncat', 'socat'))):
             for key in ('command', 'cmd', 'script'):
                 with self.subTest(command=command, key=key):
                     self.assertTrue(self.denied(self.guard(**{key: command})))

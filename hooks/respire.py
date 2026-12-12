@@ -534,7 +534,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
         if wrapped:
             continue
         probe = unquote(" ".join(values)).translate(str.maketrans("", "", "'\"\\"))
-        memory_reference = "/v1" in probe and "memories" in probe
+        memory_reference = "/v1" in probe and "memories" in re.sub(r"[\s+]", "", probe)
         http_command = re.search(r"\b(?:curl|wget)(?:\.exe)?\b", probe, re.I)
         dynamic = any(token[1] and not re.fullmatch(
             r"(?:--header=|-[sfS]*H)?(?i:Authorization):\s*Bearer \$(?:RSRS_RPC_TOKEN|\{RSRS_RPC_TOKEN\})",
@@ -573,8 +573,8 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 or (shell == "git" and re.search(r"\balias\.[^=\s]+=!", probe))
                 or (shell == "find" and any(value in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for value in values))):
             raise ValueError("mutating inspector command")
-        if shell in ("grep", "rg", "cat", "git", "head", "tail", "less", "ls", "find", "jq", "sed", "awk") and not (
-                dynamic or any(token[2] for token in segment)
+        if shell in ("grep", "rg", "cat", "git", "head", "tail", "less", "ls", "find", "jq", "sed", "awk", "diff", "wc", "file") and not (
+                re.search(r"\$\(|`", probe) or any(token[2] for token in segment)
                 or (shell in ("git", "find", "jq", "sed", "awk") and (
                     http_command or re.search(r"\b(?:system|exec|eval|python[\d.]*|node|sh|bash|cmd|powershell|pwsh)\b", probe)))):
             continue
@@ -607,7 +607,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
             raise ValueError("opaque HTTP request")
         if not any("/v1/memories" in posixpath.normpath(unquote(value)) for value in values):
             if memory_reference and (http_command or re.fullmatch(
-                    r"python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|bash|sh|dash|zsh|ash|cmd|powershell|pwsh", shell)):
+                    r"python[\d.]*|node|nodejs|http|httpie|nc|ncat|socat|ruby|perl|php|deno|bun|bash|sh|dash|zsh|ash|cmd|powershell|pwsh", shell)):
                 raise ValueError("opaque memory request")
             continue
         if executable not in ("curl", "curl.exe") or dynamic or any(token[2] for token in segment):
@@ -764,9 +764,10 @@ def _verify_memory_write(runtime: RuntimeClient, method: str, url, headers: dict
 
 
 def on_pre_tool_use(data: dict):
-    name = str(data.get("tool_name") or "").lower().rsplit(".", 1)[-1].rsplit("__", 1)[-1]
+    tool_name = str(data.get("tool_name") or "").lower()
+    name = tool_name.rsplit(".", 1)[-1].rsplit("__", 1)[-1]
     operation = name[len("memory_"):] if name.startswith("memory_") else name
-    if operation in WRITE_TOOLS:
+    if operation in WRITE_TOOLS and (name.startswith("memory_") or "respire" in tool_name):
         return _guard_deny("Respire blocked this memory write: an arbitrary MCP target cannot be bound to the parent reader. Use a literal Runtime /v1 request with Authorization: Bearer $RSRS_RPC_TOKEN and expected_scope through the guarded Shell; never inline the token. Read /v1/prompt, /v1/agent-config and candidate bodies; keep placement pending when verification is unavailable.")
     if name not in SHELL_TOOLS:
         return ""
@@ -781,7 +782,7 @@ def on_pre_tool_use(data: dict):
         for command in commands:
             probe = unquote(command).translate(str.maketrans("", "", "'\"\\"))
             if (("/v1" in probe and "memories" in probe)
-                    or re.search(r"\b(?:curl|wget)(?:\.exe)?\b", probe, re.I)):
+                    or re.search(r"\b(?:curl|wget|python[\d.]*|node|http|httpie|nc|ncat|socat)(?:\.exe)?\b", probe, re.I)):
                 writes.extend(_memory_writes(command))
         if writes:
             deadline = time.monotonic() + 16
