@@ -411,7 +411,12 @@ def on_prompt(data: dict, cfg: dict, engine) -> str:
     if len(prompt) < int(cfg["min_prompt_chars"]):
         log_event(cfg, "prompt", "too_short", prompt[:40])
         return nudge
-    return _prepend(nudge, do_recall(engine, prompt, cfg))
+    try:
+        recalled = do_recall(engine, prompt, cfg)
+    except Exception:
+        write_pending_nudge(nudge)
+        raise
+    return _prepend(nudge, recalled)
 
 
 SHELL_TOOLS = {"bash", "shell", "exec", "exec_command", "run_shell_command", "terminal"}
@@ -610,10 +615,11 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                     r"python[\d.]*|node|nodejs|http|httpie|nc|ncat|socat|ruby|perl|php|deno|bun|bash|sh|dash|zsh|ash|cmd|powershell|pwsh", shell)):
                 raise ValueError("opaque memory request")
             continue
-        if executable not in ("curl", "curl.exe") or dynamic or any(token[2] for token in segment):
+        if (executable not in ("curl", "curl.exe") or dynamic or any(token[2] for token in segment)
+                or shell_index + 1 >= len(values) or values[shell_index + 1] not in ("-q", "--disable")):
             raise ValueError("opaque memory request")
         method, body, urls, headers = None, None, [], {}
-        i = 1
+        i = shell_index + 1
         while i < len(values):
             argument = values[i]
             if argument == "--":
@@ -625,7 +631,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 continue
             if argument.startswith("--"):
                 option, separator, value = argument.partition("=")
-                if option in ("--silent", "--show-error", "--fail", "--fail-with-body", "--no-progress-meter", "--include") and not separator:
+                if option in ("--disable", "--silent", "--show-error", "--fail", "--fail-with-body", "--no-progress-meter", "--include") and not separator:
                     i += 1
                     continue
                 if option not in ("--request", "--header", "--data", "--data-raw", "--data-binary", "--json", "--url", "--output"):
@@ -638,7 +644,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 options, j = [], 1
                 while j < len(argument):
                     flag = argument[j]
-                    if flag in "sfSi":
+                    if flag in "qsfSi":
                         j += 1
                         continue
                     if flag not in "XHdo":
@@ -707,8 +713,6 @@ def _verify_memory_write(runtime: RuntimeClient, method: str, url, headers: dict
     runtime.connect()
     authorization = headers.get("authorization", "")
     if authorization in ("Bearer $RSRS_RPC_TOKEN", "Bearer ${RSRS_RPC_TOKEN}"):
-        if runtime.env.get("RSRS_RPC_TOKEN", runtime.token) != runtime.token:
-            raise ValueError("write Bearer environment mismatch")
         authorization = "Bearer " + (runtime.token or "")
     if (url.scheme + "://" + url.netloc != runtime.url or not runtime.token
             or not hmac.compare_digest(authorization.encode(),

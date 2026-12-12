@@ -55,9 +55,9 @@ Runtime `/mcp` 需由宿主提供；本插件清单不硬编码 MCP 地址或令
 
 ## PreToolUse 写入守卫
 
-守卫覆盖 remember、update、attach、extract、forget、restore 六类工具，包括 `memory_`、`mcp__...__` 和 `functions.` 前缀。任意 MCP 写工具的目标实例无法与本地父节点读取器绑定，因此拒绝执行。读取仍可使用宿主 `/mcp`；可见写入使用 Shell 中字面的 curl JSON 请求，认证头写成 `-H "Authorization: Bearer $RSRS_RPC_TOKEN"`（也支持 `${RSRS_RPC_TOKEN}`），通过相同 Runtime 的 Bearer、scope 和父节点核验后执行。由宿主在环境中提供匹配的令牌，禁止在模型可见的命令中内联、打印或读回令牌明文。守卫仅将这两种指定占位符解析为客户端令牌，拒绝不匹配的 Bearer 和其他动态令牌。
+守卫覆盖 remember、update、attach、extract、forget、restore 六类写操作（`memory_*` 工具名或含 `respire` 的 `mcp__...__` / `functions.` 形式；无关非 Respire 工具如 `mcp__filesystem__update` 放行）。这些 Respire MCP 写工具的目标实例无法与本地父节点读取器绑定，因此拒绝执行。读取仍可使用宿主 `/mcp`；可见写入使用 Shell 中以 `-q` 或 `--disable` 作为首参数的字面 `curl` JSON 请求，认证头写成 `-H "Authorization: Bearer $RSRS_RPC_TOKEN"`（也支持 `${RSRS_RPC_TOKEN}`），通过相同 Runtime 的 Bearer、scope 和父节点核验后执行。由宿主在环境中提供匹配的令牌，禁止在模型可见的命令中内联、打印或读回令牌明文。守卫仅将这两种指定占位符解析为客户端令牌，拒绝不匹配的 Bearer 和其他动态令牌。
 
-Shell 检查同时覆盖 `command`、`cmd` 和 `script` 字段，以及命令序列中的每个请求。解析会去除 shell 引号，识别 `-XPOST`、`-H...`、`-d...` 和 `-sSXPOST` 等附着或组合短参数。除指定令牌占位符外，包装命令、动态替换、请求体文件、重定向、curl 配置文件或多目标等无法明确核验的记忆写入保持 pending。curl/wget 的不透明请求检查仅在出现 `/v1` 与 `memories`、端口 15169 或 `RSRS_` 线索时生效；HTTP 或脚本命令即使分开拼接 `/v1/` 与 `memories` 也会拒绝。普通非记忆动态 HTTP 命令、字面的 GET 和 recall/candidates 请求不访问父节点读取器。
+Shell 检查同时覆盖 `command`、`cmd` 和 `script` 字段，以及命令序列中的每个请求。解析会去除 shell 引号，识别 `-XPOST`、`-H...`、`-d...` 和 `-sSXPOST` 等附着或组合短参数。除指定令牌占位符外，包装命令、动态替换、请求体文件、重定向或目标不唯一的 `/v1/memories` 请求均拒绝，保持 pending。`curl`/`wget` 的字面配置/文件间接输入（`-K`/`--config`/`-i`/`--input-file`/`--post-file`/`--body-file`）及动态写形态请求始终拒绝；其余动态 `curl`/`wget` 检查在出现 `/v1` 与 `memories`、端口 15169 或 `RSRS_` 线索时生效；HTTP 或脚本命令即使分开拼接 `/v1/` 与 `memories` 也会拒绝。普通非记忆动态 HTTP 命令、带 `-q`/`--disable` 的字面 GET 和 recall/candidates 请求不访问父节点读取器。
 
 守卫通过 Bearer 访问 `/v1/memories/{memoryId}` 核对父节点 ID、正文类型和空间；提升 important 时还核对目标的父节点。认证失败、scope 不匹配、父节点不存在、清空父节点或不支持的变更路由均拒绝。守卫不会自己写库，也不会在拒绝消息中回显命令或凭据。父节点存在不证明主题相关，模型仍须阅读正文并判断。
 

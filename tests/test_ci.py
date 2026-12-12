@@ -181,6 +181,28 @@ class CredentialGuard(RuntimeCase):
         self.assertEqual(self.call(event='SessionStart'), '')
         self.assertIn('unavailable', self.call('/nomem next'))
 
+    def test_on_prompt_restores_pending_nudge_if_do_recall_raises(self):
+        import importlib.util
+        from unittest import mock
+        hooks_dir = str(ROOT / 'hooks')
+        sys.path.insert(0, hooks_dir)
+        try:
+            spec = importlib.util.spec_from_file_location('respire_hook_mod', ROOT / 'hooks' / 'respire.py')
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            if sys.path and sys.path[0] == hooks_dir:
+                sys.path.pop(0)
+        pending_file = self.case / 'pending'
+        with mock.patch.dict(os.environ, {'RESPITE_PENDING_NUDGE': str(pending_file),
+                                         'RESPITE_TURN_STATE': str(self.case / 'turns')}):
+            mod.write_pending_nudge('deferred guidance')
+            with mock.patch.object(mod, 'do_recall', side_effect=RuntimeError('boom')):
+                with self.assertRaises(RuntimeError):
+                    mod.on_prompt({'prompt': 'real question', 'session_id': 's1'},
+                                  {'skip_prefixes': [], 'min_prompt_chars': 2, 'log': False}, object())
+            self.assertEqual(pending_file.read_text(encoding='utf-8').strip(), 'deferred guidance')
+
     def test_missing_index_guidance_uses_runtime_routes(self):
         self.responses['/v1/status/light'] = (200, {'memory_count': 3, 'indexed_count': 0})
         self.call(event='SessionStart')
@@ -242,7 +264,7 @@ class VersionConsistency(unittest.TestCase):
 
 
 class WriteGuard(RuntimeCase):
-    def curl(self, body=None, method='POST', route='/v1/memories', flags='-sS', bearer=TOKEN, origin=None):
+    def curl(self, body=None, method='POST', route='/v1/memories', flags='-q -sS', bearer=TOKEN, origin=None):
         payload = {'title': 'a fact', 'content': 'a full fact', 'importance': 'important',
                    'parent_id': PARENT, 'expected_scope': dict({key: self.health[key] for key in ('account_id', 'instance_id', 'generation')}, space_id=SPACE)}
         if body is not None:
@@ -337,7 +359,7 @@ class WriteGuard(RuntimeCase):
             self.assertTrue(self.denied(self.call(event='PreToolUse', tool_name='Shell', tool_input={'command': value})))
 
     def test_dequoted_url_and_joined_short_flags(self):
-        command = self.curl(flags='-sfSXPOST').replace(' -XPOST', '').replace(f"'{self.url}/v1/memories'", f'{self.url}/v1/"memories"')
+        command = self.curl(flags='-q -sfSXPOST').replace(' -XPOST', '').replace(f"'{self.url}/v1/memories'", f'{self.url}/v1/"memories"')
         self.assertEqual(self.guard(command), '')
         self.assertIn('/v1/memories/' + PARENT + '?space_id=' + SPACE, self.paths())
         bad = self.curl({'parent_id': ''}).replace(f"'{self.url}/v1/memories'", f'{self.url}/v1/"memories"')
@@ -346,16 +368,25 @@ class WriteGuard(RuntimeCase):
     def test_attached_header_data_and_request_flags(self):
         payload = json.dumps({'content': 'fact', 'importance': 'important', 'parent_id': PARENT,
                               'expected_scope': dict({key: self.health[key] for key in ('account_id', 'instance_id', 'generation')}, space_id=SPACE)})
-        command = f"curl -sSXPOST -H'Authorization: Bearer {TOKEN}' -d'{payload}' {self.url}/v1/memories"
+        command = f"curl -q -sSXPOST -H'Authorization: Bearer {TOKEN}' -d'{payload}' {self.url}/v1/memories"
         self.assertEqual(self.guard(command), '')
 
     def test_read_only_requests_do_not_check_parents(self):
-        for command in (f'curl {self.url}/v1/memories', f'curl -XGET {self.url}/v1/memories/{ID}',
-                        f'curl -i {self.url}/v1/memories', f'curl -sSi {self.url}/v1/memories',
-                        f'curl --include {self.url}/v1/memories',
-                        f"curl --json '{{}}' {self.url}/v1/memories/recall",
-                        f"curl --json '{{}}' {self.url}/v1/memories/candidates"):
+        for command in (f'curl -q {self.url}/v1/memories', f'curl --disable -XGET {self.url}/v1/memories/{ID}',
+                        f'curl -q -i {self.url}/v1/memories', f'curl -q -sSi {self.url}/v1/memories',
+                        f'curl -q --include {self.url}/v1/memories',
+                        f"curl -q --json '{{}}' {self.url}/v1/memories/recall",
+                        f"curl -q --json '{{}}' {self.url}/v1/memories/candidates"):
             self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.requests, [])
+
+    def test_curl_without_leading_disable_config_on_memories_denies(self):
+        for command in (f'curl {self.url}/v1/memories',
+                        f'curl -sS {self.url}/v1/memories',
+                        f'curl -sS -q {self.url}/v1/memories',
+                        self.curl(flags='-sS')):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.guard(command)))
         self.assertEqual(self.requests, [])
 
     def test_trivial_create_still_checks_auth_and_scope(self):
@@ -374,7 +405,7 @@ class WriteGuard(RuntimeCase):
 
     def test_promotion_reads_target_and_existing_parent(self):
         payload = {'importance': 'important', 'expected_scope': dict({key: self.health[key] for key in ('account_id', 'instance_id', 'generation')}, space_id=SPACE)}
-        command = f"curl -XPATCH -H 'Authorization: Bearer {TOKEN}' --json '{json.dumps(payload)}' {self.url}/v1/memories/{ID}"
+        command = f"curl -q -XPATCH -H 'Authorization: Bearer {TOKEN}' --json '{json.dumps(payload)}' {self.url}/v1/memories/{ID}"
         self.assertEqual(self.guard(command), '')
         self.assertIn('/v1/memories/' + ID + '?space_id=' + SPACE, self.paths())
         self.assertIn('/v1/memories/' + PARENT + '?space_id=' + SPACE, self.paths())
