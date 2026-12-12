@@ -274,6 +274,52 @@ class WriteGuard(RuntimeCase):
         self.assertEqual(self.paths(), ['/v1/health', '/v1/memories/' + PARENT + '?space_id=' + SPACE, '/v1/health'])
         self.assertTrue(all(request[0] == 'GET' and request[3] == 'Bearer ' + TOKEN for request in self.requests))
 
+    def test_rpc_token_placeholders_check_scope_and_parent_without_disclosure(self):
+        for bearer in ('$RSRS_RPC_TOKEN', '${RSRS_RPC_TOKEN}'):
+            for flag in ('-H ', '-H', '-sSH', '--header ', '--header='):
+                with self.subTest(bearer=bearer, flag=flag):
+                    self.requests.clear()
+                    command = self.curl(bearer=bearer).replace(
+                        f"-H 'Authorization: Bearer {bearer}'", f'{flag}"Authorization: Bearer {bearer}"')
+                    self.assertNotIn(TOKEN, command)
+                    self.assertEqual(self.guard(command), '')
+                    self.assertEqual(self.paths(), ['/v1/health', '/v1/memories/' + PARENT + '?space_id=' + SPACE, '/v1/health'])
+                    self.assertTrue(all(request[0] == 'GET' and request[3] == 'Bearer ' + TOKEN for request in self.requests))
+            for body in ({'parent_id': ''}, {'expected_scope': {}}):
+                self.assertTrue(self.denied(self.guard(self.curl(body, bearer=bearer))))
+            self.assertTrue(self.denied(self.guard(self.curl(bearer=bearer, origin='http://example.invalid'))))
+
+    def test_rpc_token_placeholders_use_guard_client_file_token(self):
+        del self.env['RSRS_RPC_TOKEN']
+        token_file = Path(self.env['RSRS_DATA_DIR']) / 'runtime' / 'token'
+        token_file.parent.mkdir(parents=True)
+        token_file.write_text(TOKEN, encoding='utf-8')
+        for bearer in ('$RSRS_RPC_TOKEN', '${RSRS_RPC_TOKEN}'):
+            with self.subTest(bearer=bearer):
+                self.requests.clear()
+                self.assertEqual(self.guard(self.curl(bearer=bearer)), '')
+                self.assertEqual(self.paths(), ['/v1/health', '/v1/memories/' + PARENT + '?space_id=' + SPACE, '/v1/health'])
+                self.assertTrue(all(request[3] == 'Bearer ' + TOKEN for request in self.requests))
+        self.env['RSRS_RPC_TOKEN'] = 'wrong-token'
+        for bearer in ('$RSRS_RPC_TOKEN', '${RSRS_RPC_TOKEN}'):
+            self.requests.clear()
+            self.assertTrue(self.denied(self.guard(self.curl(bearer=bearer))))
+            self.assertEqual(self.paths(), ['/v1/health'])
+
+    def test_other_dynamic_bearers_and_placeholder_extensions_deny(self):
+        for bearer in ('$OTHER_TOKEN', '${OTHER_TOKEN}', '$RSRS_RPC_TOKEN_SUFFIX',
+                       '${RSRS_RPC_TOKEN:-other}', '${RSRS_RPC_TOKEN}suffix',
+                       '${RSRS_RPC_TOKEN}$(printf suffix)', '$RSRS_RPC_TOKEN $OTHER_TOKEN',
+                       '$(printf token)', '`printf token`'):
+            for quote in ("'", '"'):
+                with self.subTest(bearer=bearer, quote=quote):
+                    command = self.curl(bearer=bearer).replace(
+                        f"'Authorization: Bearer {bearer}'", f'{quote}Authorization: Bearer {bearer}{quote}')
+                    output = self.guard(command)
+                    self.assertTrue(self.denied(output))
+                    self.assertNotIn(TOKEN, output)
+        self.assertTrue(all(request[1] == '/v1/health' for request in self.requests))
+
     def test_shell_names_and_cmd_field_are_guarded(self):
         for tool in ('Bash', 'Shell', 'functions.exec_command', 'mcp__host__run_shell_command', 'functions.shell'):
             self.assertTrue(self.denied(self.guard(tool=tool, cmd=self.curl({'parent_id': ''}))))
@@ -410,17 +456,17 @@ class WriteGuard(RuntimeCase):
         for client in ('curl', 'curl.exe', '/usr/bin/curl', 'wget', 'wget.exe'):
             for flags in ('-K cfg', '-Kcfg', '-sSKcfg', '-vKcfg', '-4Kcfg', '--config cfg', '--config=cfg'):
                 with self.subTest(client=client, flags=flags):
-                    self.assertTrue(self.denied(self.guard(f'{client} {flags}')))
-        self.assertTrue(self.denied(self.guard('echo safe; curl -K cfg')))
+                    self.assertTrue(self.denied(self.guard(f'{client} {flags} http://127.0.0.1:15169/')))
+        self.assertTrue(self.denied(self.guard('echo safe; curl -K cfg "$RSRS_RPC_URL"')))
         self.assertEqual(self.requests, [])
 
-    def test_http_interpolation_without_literal_memory_path_deny(self):
-        for command in ('curl -XPOST --json \'{}\' "$b/"',
-                        'curl -XPOST --json \'{}\' "${base}/"',
-                        'curl -XPOST --json \'{}\' "https://example.invalid/v1/$endpoint"',
-                        'curl -XPOST --json \'{}\' "$(printf %s https://example.invalid/)"',
-                        'curl -XPOST --json \'{}\' `printf https://example.invalid/`',
-                        'wget --post-data=body "$b/"'):
+    def test_http_interpolation_with_memory_signals_deny(self):
+        for command in ('curl -XPOST --json \'{}\' "$RSRS_BASE/"',
+                        'curl -XPOST --json \'{}\' "${RSRS_BASE}/"',
+                        'curl -XPOST --json \'{}\' "https://example.invalid/v1/$RSRS_ENDPOINT"',
+                        'curl -XPOST --json \'{}\' "$(printf %s http://127.0.0.1:15169/)"',
+                        'curl -XPOST --json \'{}\' `printf http://127.0.0.1:15169/`',
+                        'wget --post-data=body "$RSRS_BASE/"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.guard(command)))
         self.assertEqual(self.requests, [])
@@ -433,14 +479,14 @@ class WriteGuard(RuntimeCase):
         for prefix in ("", "env ", "busybox ", "command ", "exec ", "sudo ",
                        "env busybox command exec sudo ", "/usr/bin/env "):
             for shell in shells:
-                variable = '%b%' if shell == "cmd /c" else '"$b/$m"'
-                for script in ("curl -K cfg", "curl --config cfg",
+                variable = '%RSRS_BASE%' if shell == "cmd /c" else '"$RSRS_BASE/$m"'
+                for script in ("curl -K cfg http://127.0.0.1:15169/", "curl --config cfg $RSRS_RPC_URL",
                                "curl -XPOST --json {} " + variable):
                     command = prefix + shell + " '" + script + "'"
                     with self.subTest(command=command):
                         self.assertTrue(self.denied(self.guard(command)))
-        for command in ('bash -lc "sh -ec \'curl -K cfg\'"',
-                        'env bash -lc "busybox sh -ec \'curl --config cfg\'"'):
+        for command in ('bash -lc "sh -ec \'curl -K cfg http://127.0.0.1:15169/\'"',
+                        'env bash -lc "busybox sh -ec \'curl --config cfg $RSRS_RPC_URL\'"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.guard(command)))
         self.assertEqual(self.requests, [])
@@ -457,8 +503,8 @@ class WriteGuard(RuntimeCase):
                       "zsh -o errexit -c", "cmd /d /s /c",
                       "powershell -ExecutionPolicy Bypass -Command",
                       "pwsh -WorkingDirectory f -c"):
-            variable = '%b%' if shell.startswith("cmd ") else '"$b/$m"'
-            for script in ("curl -K cfg", "curl --config cfg",
+            variable = '%RSRS_BASE%' if shell.startswith("cmd ") else '"$RSRS_BASE/$m"'
+            for script in ("curl -K cfg http://127.0.0.1:15169/", "curl --config cfg $RSRS_RPC_URL",
                            "curl -XPOST --json {} " + variable):
                 command = shell + " '" + script + "'"
                 with self.subTest(command=command):
@@ -491,6 +537,39 @@ class WriteGuard(RuntimeCase):
             with self.subTest(command=command):
                 self.assertEqual(self.guard(command), '')
         self.assertEqual(self.requests, [])
+
+    def test_unrelated_dynamic_http_and_configs_pass(self):
+        for command in ('curl -s https://api.example.com/repos/$ID',
+                        'curl -s "https://api.example.com/repos/${ID}"',
+                        'wget "https://api.example.com/repos/$ID"',
+                        'curl -K cfg', 'wget --config cfg',
+                        'curl -XPOST --json \'{}\' "$b/"',
+                        'curl -XPOST --json \'{}\' "${base}/"',
+                        'curl -XPOST --json \'{}\' "https://example.invalid/v1/$endpoint"',
+                        'curl -XPOST --json \'{}\' "$(printf %s https://example.invalid/)"',
+                        'curl -XPOST --json \'{}\' `printf https://example.invalid/`',
+                        'wget --post-data=body "$b/"',
+                        "bash -lc 'curl -s https://api.example.com/repos/$ID'",
+                        "cmd /c 'curl https://api.example.com/repos/%ID%'",
+                        'echo /v1/ memories; curl https://api.example.com/repos/$ID'):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.requests, [])
+
+    def test_split_memory_paths_in_http_and_script_commands_deny(self):
+        for command in ('python3 -c "import requests; requests.post(\'/v1/\'+\'memories\')"',
+                        'python.exe -c "path = \'/v1/\' + \'memories\'"',
+                        'env python3 -c "path = \'/v1/\' + \'memories\'"',
+                        'node -e "fetch(\'/v1/\'+\'memories\')"',
+                        'curl -XPOST /v1/ memories',
+                        'wget --post-data=body /v1/ memories',
+                        'echo safe; python3 -c "path = \'/v1/\' + \'memories\'"'):
+            for key in ('command', 'cmd', 'script'):
+                with self.subTest(command=command, key=key):
+                    self.assertTrue(self.denied(self.guard(**{key: command})))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.guard('python3 -c "path = \'/v1/\' + \'health\'"'), '')
+        self.assertEqual(self.guard('echo /v1/ memories'), '')
 
     def test_every_command_in_sequence_is_checked(self):
         self.assertTrue(self.denied(self.guard('echo safe; ' + self.curl({'parent_id': ''}))))
