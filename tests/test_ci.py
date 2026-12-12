@@ -593,6 +593,10 @@ class WriteGuard(RuntimeCase):
                         "sh -c 'git grep /v1/memories'",
                         'rg /v1/memories . | head -n 5',
                         'rg -i curl docs/v1/memories.txt',
+                        "sed -i 's|http://old|https://new|' config.ini",
+                        "sed -i 's/x/y/' node.js",
+                        'find . -delete http.log',
+                        "git config alias.x '!rm' http.log",
                         'grep -rn "/v1/memories" "$DIR"',
                         *(f'{tool} /v1/memories "$DIR"' for tool in (
                             'rg', 'cat', 'head', 'tail', 'less', 'ls', 'find', 'jq',
