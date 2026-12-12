@@ -411,6 +411,8 @@ class WriteGuard(RuntimeCase):
         self.assertIn('/v1/memories/' + PARENT + '?space_id=' + SPACE, self.paths())
         self.memories[ID]['parent_id'] = None
         self.assertTrue(self.denied(self.guard(command)))
+        reparent_promo = f"curl -q -XPATCH -H 'Authorization: Bearer {TOKEN}' --json '{json.dumps(dict(payload, parent_id=PARENT))}' {self.url}/v1/memories/{ID}"
+        self.assertTrue(self.denied(self.guard(reparent_promo)))
 
     def test_parent_auth_schema_and_space_errors_deny(self):
         for code, response in ((403, {}), (404, {}), (200, {'id': PARENT}),

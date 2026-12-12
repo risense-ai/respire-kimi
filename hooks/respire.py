@@ -749,10 +749,16 @@ def _verify_memory_write(runtime: RuntimeClient, method: str, url, headers: dict
     elif method in ("PATCH", "DELETE") and path.startswith("/v1/memories/"):
         target = path[len("/v1/memories/"):]
         entry = _show_guard_entry(runtime, target, space, deadline)
-        if method == "PATCH" and payload.get("importance") == "important" and not parent:
-            parent = entry.get("parent_id")
-            if not parent:
+        if method == "PATCH" and payload.get("importance") == "important":
+            existing_parent = entry.get("parent_id")
+            if not existing_parent:
                 raise ValueError("promotion needs a parent")
+            if existing_parent == target:
+                raise ValueError("self parent")
+            if parent is None:
+                parent = existing_parent
+            elif parent != existing_parent:
+                _show_guard_entry(runtime, existing_parent, space, deadline)
         if parent == target:
             raise ValueError("self parent")
     else:
