@@ -1,10 +1,10 @@
 ---
-description: Recall: search the respire memory store by "project name + keywords" (title tier), then read selected full texts
+description: Recall through Runtime /mcp or /v1, then read selected full bodies
 ---
 
-Perform a respire memory recall (rsrs CLI, read-only):
+Perform a read-only Respire Runtime recall:
 
-1. If arguments are given: run `rsrs recall "$ARGUMENTS" --titles --json`; **the query must contain the project name**. If no arguments: first ask the user what to look up (project name + core keywords).
-2. Results are title tier (score + 8-char short id + title). Pick on-topic entries by title and read each full body with `rsrs show <short-id> --json`; for entries marked `superseded_by`, read the replacing record first.
-3. Zero hits or off-topic hits: re-query with 2–3 different wordings (synonyms, hypernyms, English equivalents, one route each) before concluding "no memory".
-4. Briefly relay the key points of the hits to the user, noting the short ids for reference.
+1. If arguments are empty, ask what to recall. Otherwise use the project name and "$ARGUMENTS" in `POST /v1/memories/recall` with `{"query":"project + keywords","top_k":5}`, or the corresponding Runtime `/mcp` tool.
+2. Inspect `hits[].score` and `hits[].memory`. Automatic injection contains titles only. Resolve short IDs through `GET /v1/memories/resolve?prefix=...`, then read `GET /v1/memories/{memoryId}`. Read a `superseded_by` successor first.
+3. If hits are absent/off-topic, try different terms, synonyms or English equivalents before concluding no relevant record was found.
+4. Briefly report relevant facts and short IDs, distinguish history from verified evidence, and keep credentials out of queries. Respect off/readonly policies; never switch mode or start Runtime to make retrieval succeed.

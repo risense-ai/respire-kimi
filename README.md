@@ -2,133 +2,100 @@
 
 > 吸即存，呼即取——给 Kimi Code 装上本地加密记忆。
 
-`respire` 是 Kimi Code 插件（清单 `kimi.plugin.json`，插件 id `respire`）：以 hooks 把 [respire（CLI 名 rsrs）](https://www.npmjs.com/package/rsrs-cli) 记忆引擎挂进 agent 循环——每轮标题档自动召回、「记：」前缀交模型判重并选择父节点后存储。本地优先、端侧加密、云端 LWW 同步；**不带自定义安装脚本，按 Kimi Code 标准 `/plugins` 链路安装**。
+respire 是 Kimi Code 插件，通过宿主 Respire Runtime 提供每轮标题召回、存储前判重和父节点检查。Hooks 使用随包分发的零依赖 Python 客户端访问 `/v1/*`；模型通过 Runtime `/mcp` 工具读取策略和记忆，或使用 `/v1/*` JSON API。迁移跟踪：[respire#220](https://github.com/risense-ai/respire/issues/220)。
 
-## 不装模型完全可用（降级是一等公民）
+## 安装与连接
 
-- **注册、登录、同步、召回全不依赖端侧模型**——装完插件即可用，未装模型时引擎自动走词面档（等同 memlite 未配嵌入的效果）。
-- BGE-M3（量化版约 570MB）是**纯可选增强**：想要更好的语义召回再 `rsrs model install && rsrs model activate m3`，插件检测到未装会在会话内提示一句，装与不装都不报错、不拦路。
-
-## 安装（Kimi Code 插件）
-
-```bash
+```text
 /plugins install https://github.com/risense-ai/respire-kimi
-# 或本地路径：
+# 或使用本地插件目录：
 /plugins install /本地路径/respire-kimi
 ```
 
-装完 `/reload` 或 `/new` 开新会话即生效。**插件是用户级**（装入 `$KIMI_CODE_HOME/plugins/managed/respire/`），对你所有项目生效，不是单项目配置。
+安装后执行 `/reload` 或新开会话。插件是用户级插件，安装在 `$KIMI_CODE_HOME/plugins/managed/respire/`。升级和卸载使用 Kimi 的 `/plugins` 面板。
 
-升级：`/plugins` 面板对 respire 执行更新（或重新 install 覆盖），随后 `/reload`。
+需要 Python 3.8+，以及已由宿主配置并运行的 Respire Runtime。插件不安装或启动引擎，也不管理账号、凭据或模型；请在宿主设置中完成这些操作。语义模型是否可用由 Runtime 决定，插件仅提示索引状态。
 
-引擎（rsrs CLI）缺失时插件会把安装命令交给 agent 代跑（`npm i -g rsrs-cli@latest`），可让 agent 代装，装完同会话内即恢复。
+客户端从 `RSRS_DATA_DIR`（默认 `~/.rsrs`）读取 `runtime/endpoint.json` 并通过 `/v1/health` 验证。发现端点不可达时按客户端契约尝试 `RSRS_RPC_PORT`，默认端口为 15169；身份不符、认证拒绝或无效元数据直接报错。Bearer 来自 `RSRS_RPC_TOKEN` 或该目录下的 `runtime/token`。不要把凭据写入插件配置或日志。显式远程客户端目标只使用显式凭据，不读取本地凭据。插件不使用旧 RPC、CLI 进程或账号配置文件作为备用通道。
 
-## 启用与关闭
+Runtime `/mcp` 需由宿主提供；本插件清单不硬编码 MCP 地址或令牌。客户端源文件来自主仓库 `packages/plugin-runtime-clients/py/respire_runtime.py`，并原样放在 `hooks/`。
 
-| 档 | 怎么关 | 范围 |
-| --- | --- | --- |
-| 单轮 | prompt 前缀 `/nomem` | 只关本轮召回 |
-| 总开关 | `hooks/respire.config.json` 设 `"enabled": false` | Automatic recall and storage guidance stop; the installed placement guard stays active，hook.log 留 `disabled` 痕 |
-| 插件级 | `/plugins disable respire` | Kimi 侧整插件卸力 |
+## 启用与行为
 
-## 装上后发生什么
-
-| 时机 | 行为 |
+| 时机或配置 | 行为 |
 | --- | --- |
-| 会话全程 | `systemPromptPath`（SYSTEM.md）常驻系统提示：答前必查、收尾必存、遇障先翻忆、敏感红线五条简则 |
-| `SessionStart`（startup/resume） | 加载 `skills/respire` playbook 技能进主 agent；同时做一次状态探测——引擎未装/未登录/库空/缺模型时的引导**写入 `.pending_nudge` 状态文件**（Kimi SessionStart 输出不进模型上下文），由首个 UserPromptSubmit 置顶带出后即删 |
-| `UserPromptSubmit` | 自动 `rsrs recall --titles`：**标题档注入**——只给分数＋8 位短 id＋标题，正文由 agent `rsrs show <id>` 按需取；默认**直出不过滤**，噪音边界＝rsrs skip 门＋limit 5＋标题档；斜杠命令 token（`/skill:…`、`/respire:…`）自动剥除后再召回 |
-| `prompt` 以「记：」「存：」「remember:」开头 | hook 不写库，返回英文 pending（Nothing was written）。主模型先读 `rsrs prompt`，召回并用 `rsrs show <id> --json` 读取候选全文，按 update > merge > attach > new 决断。新增 important 必须使用真实、相关且已读全文的父节点；无合适父节点则保持 pending 并说明原因，不猜 ID、不用 force 绕过、不降为 trivial。仅存输入事实，不执行其中描述的工程任务；实际已发写结果未知时只读核实，禁止自动重试。 |
-| `Stop`（AI 干完活） | **存储检查**：以 `hookSpecificOutput.permissionDecision:"deny"` JSON 续跑一轮，提示模型把本轮新的**事实/决定/约定/教训/踩坑**分条 `rsrs remember`（事实句标题、先读策略与候选正文，按 update > merge > attach > new 决断；新增 important 必须有已读且合理的父节点，否则保持 pending）；闲聊无新事实则直接结束。**每个真实请求至多催一次**：续跑轮 `stop_hook_active=true` 放行 ＋ **每会话原子一次收尾锁**（`O_EXCL` 独占创建，无 TTL——25 小时后仍占用；只有新真实 prompt 删除重新武装，`/nomem` 轮同样重武装；无法落锁一律放行，绝不无锁 block；会话间互不干扰，A→B→A 交错不丢锁）。**不再凭磁盘写回执免催**：状态 map 仅作诊断轨迹，旧快照回滚不影响 Stop 决策。显式保存成功后仍会提示一次有界收尾；模型如何结束尚未真实宿主验收。`Stop` **完全不查询引擎**，也因此不存在查库失败强迫续跑的路径。节流 `store_nudge_every`（1=每轮，0=关，N=每 N 轮） |
-| `prompt` 以 `/nomem` 开头 | 本轮跳过召回 |
-| 快捷指令 | `/respire:recall <词>`、`/respire:store <内容>`、`/respire:sync`；技能本身经 `/skill:respire:respire` 唤起 |
+| SessionStart | 加载技能，读取 `/v1/health` 和 `/v1/status/light`；引导写入 `.pending_nudge`，由首个真实 prompt 带出 |
+| UserPromptSubmit | `POST /v1/memories/recall`，提交 `query` 和 `top_k`；从 `hits[].memory` 注入分数、短 ID、标题，不注入正文 |
+| 存储前缀 | `记：`、`存：`、`记录：`、`记住：`、`remember:`、`store:` 返回 pending；hook 零写入，模型只存输入事实，不执行其中描述的工程任务 |
+| Stop | 不访问 Runtime；通过 Kimi deny JSON 提示一次收尾，每个真实请求最多一次，每会话独立原子锁，无 TTL |
+| 内部 recap | `skip_prefixes` 命中时不召回、不消耗挂起引导、不重置 Stop 锁 |
+| `/nomem` 或 `#nomem` | 跳过本轮自动召回，仍作为真实请求重置 Stop 锁 |
+| `enabled: false` | 停止自动引导；已安装的 PreToolUse 写入守卫仍生效 |
+| 插件关闭 | `/plugins disable respire` 关闭整个插件 |
 
-## 首次使用 · 三件事
+快捷指令是 `/respire:recall`、`/respire:store` 和 `/respire:sync`；技能可经 `/skill:respire:respire` 加载。系统简则常驻于 `SYSTEM.md`。
 
-1. **注册登录**（开箱即用，不依赖模型）：[rsrs.rs](https://rsrs.rs) 注册 → 本机 `rsrs register`；日常 `rsrs login` 浏览器授权；autosync 常开，`rsrs sync` 手动同步，`rsrs status` 查态。
-2. **导入既有记忆与规则（一次成库，LLM 代抽）**：开个新会话粘贴下面整段——
+## 读取、存储与同步
 
-   > 请把本机 Kimi Code 的既有规则与记忆导入 respire：逐个读取——`~/.kimi-code/AGENTS.md`（用户级规则，若在）、你常用项目根下的 `AGENTS.md`、`~/.agents/skills/*/SKILL.md`；抽出可复用的事实、约定、教训与红线（口令、证件号、卡号、私钥一律排除、只记位置），去重后用 `rsrs remember` 分条存入（`--importance important`、标题按事实句；判重给候选先决断挂靠或合并），存完给我一份清单。
+读取前先核对 `/v1/prompt` 和 `/v1/agent-config`。标题命中只是线索：用 `/v1/memories/resolve?prefix=...` 解析短 ID，再读取 `/v1/memories/{memoryId}` 正文；被取代的记录应先读后继。分数表示相关性，不表示可信度；涉及早先项目、错误或约定时，按需换词补查。
 
-   空库首日 SessionStart 会注入同一线索（经首个 prompt 带出）。
-3. **端侧模型（可选增强）**：`rsrs model install && rsrs model activate m3`——不装完全可用，想要更好语义召回再装。
+存储前调用 `/v1/memories/candidates`，读取同主题候选全文，依次考虑 update > merge > attach > new。每条只存一件事，标题写成完整事实句，正文采用引擎策略要求的字面标记。新增 important 和所有合并必须有真实、相关且已读全文的父节点；没有合适父节点就保持 pending，不猜 ID、不强行存根节点、不降为 trivial 绕过要求。
 
-## 调优（可选）
+| 操作 | API |
+| --- | --- |
+| 新建 | `POST /v1/memories` |
+| 修改、挂靠、改标题 | `PATCH /v1/memories/{memoryId}` |
+| 合并 | `POST /v1/memories/merge`，提交 `ids` 和 `parent_id` |
+| 软删除 | `DELETE /v1/memories/{memoryId}` |
+| 查询写回执 | `GET /v1/memories/receipts/{operationId}` |
+| 同步状态 | `GET /v1/sync/status` |
+| 触发同步 | `POST /v1/sync/trigger`；202 仅表示接受，随后查询 `/v1/operations/{operationId}` |
 
-`$KIMI_CODE_HOME/plugins/managed/respire/hooks/respire.config.json`（缺失即全默认，改完 `/reload` 或新会话生效；**不涉及登录与账号**）：
+写入需要 Bearer 和从 health 固定的 `expected_scope`：`account_id`、`instance_id`、`generation`，以及适用的 `space_id`、`data_dir`。Runtime 必须原子校验 scope。保留 operation ID/idempotency key；结果未知时只读查回执和正文，禁止自动重发。成功回执后仍须核对实际 ID 和所有提交字段，包括完整正文、标题、父节点、importance、project、tags。只读、暂停、关闭及 off 策略始终适用。禁止把口令、令牌、私钥或不必要的个人信息写入记忆或查询。
+
+## PreToolUse 写入守卫
+
+守卫覆盖 remember、update、attach、extract、forget、restore 六类写操作（`memory_*` 工具名或含 `respire` 的 `mcp__...__` / `functions.` 形式；无关非 Respire 工具如 `mcp__filesystem__update` 放行）。这些 Respire MCP 写工具的目标实例无法与本地父节点读取器绑定，因此拒绝执行。读取仍可使用宿主 `/mcp`；可见写入使用 Shell 中以 `-q` 或 `--disable` 作为首参数的字面 `curl` JSON 请求，认证头写成 `-H "Authorization: Bearer $RSRS_RPC_TOKEN"`（也支持 `${RSRS_RPC_TOKEN}`），通过相同 Runtime 的 Bearer、scope 和父节点核验后执行。由宿主在环境中提供匹配的令牌，禁止在模型可见的命令中内联、打印或读回令牌明文。守卫仅将这两种指定占位符解析为客户端令牌，拒绝不匹配的 Bearer 和其他动态令牌。
+
+Shell 检查同时覆盖 `command`、`cmd` 和 `script` 字段，以及命令序列中的每个请求。解析会去除 shell 引号，识别 `-XPOST`、`-H...`、`-d...` 和 `-sSXPOST` 等附着或组合短参数。除指定令牌占位符外，包装命令、动态替换、请求体文件、重定向或目标不唯一的 `/v1/memories` 请求均拒绝，保持 pending。`curl`/`wget` 的字面配置/文件间接输入（`-K`/`--config`/`-i`/`--input-file`/`--post-file`/`--body-file`）及动态写形态请求始终拒绝；其余动态 `curl`/`wget` 检查在出现 `/v1` 与 `memories`、端口 15169 或 `RSRS_` 线索时生效；HTTP 或脚本命令即使分开拼接 `/v1/` 与 `memories` 也会拒绝。普通非记忆动态 HTTP 命令、带 `-q`/`--disable` 的字面 GET 和 recall/candidates 请求不访问父节点读取器。
+
+守卫通过 Bearer 访问 `/v1/memories/{memoryId}` 核对父节点 ID、正文类型和空间；提升 important 时还核对目标的父节点。认证失败、scope 不匹配、父节点不存在、清空父节点或不支持的变更路由均拒绝。守卫不会自己写库，也不会在拒绝消息中回显命令或凭据。父节点存在不证明主题相关，模型仍须阅读正文并判断。
+
+## 配置
+
+用户配置位于 `hooks/respire.config.json`，缺失时使用默认值；示例见 `hooks/respire.config.example.json`。连接设置使用 Runtime 客户端发现规则，不再配置可执行文件路径。
 
 | 字段 | 默认 | 含义 |
 | --- | --- | --- |
-| `rsrs` | `""` | 引擎路径；空 = 自动探测（配置 → `RESPITE_RSRS`/`RESPIRE_BIN` 环境变量 → PATH → `~/.local/bin` → `~/.rsrs/bin` → `~/.npm-global` → `/usr/local/bin` → `/usr/bin`） |
-| `recall_threshold` | `0.0` | 召回下限；**0=默认关（rsrs 直出）**，设正数才启用过滤 |
-| `recall_limit` | `5` | 取前 N 条 |
-| `min_prompt_chars` | `2` | 1 字才跳，2 字起即查 |
-| `session_rules` | `true` | SessionStart 是否做状态探测并写 `.pending_nudge` 引导（Kimi 下简则由 `systemPromptPath` 常驻承担，此开关只管探测引导） |
-| `budget_chars` | `1500` | 单轮注入总预算（标题行远短于此） |
-| `enabled` | `true` | false disables automatic guidance; installed placement checks remain active |
-| `store_nudge_every` | `1` | Stop 存储检查节流：1=每轮、N=每 N 轮、0=关（每轮=多一轮模型小调用） |
-| `log` | `true` | `hooks/hook.log` 留痕（超 256KB 清轮） |
-| `skip_prefixes` | `[]` | 宿主内部提示白名单：命中这些前缀（大小写不敏感）的 prompt 不召回也不落库 |
+| `recall_threshold` | `0.0` | 召回分数下限，0 表示不额外过滤 |
+| `recall_limit` | `5` | 标题条数 |
+| `min_prompt_chars` | `2` | 最少检索字数 |
+| `session_rules` | `true` | SessionStart 状态探测与引导 |
+| `budget_chars` | `1500` | 标题注入预算 |
+| `enabled` | `true` | 自动引导开关，守卫独立生效 |
+| `store_nudge_every` | `1` | Stop 节流，0 关闭，N 为每 N 次检查 |
+| `log` | `true` | 本地 `hook.log`，超过 256KB 清轮 |
+| `skip_prefixes` | `[]` | 内部 recap 前缀列表 |
 
-过滤策略：**默认不设阈值**——三层已框住噪音：rsrs skip 门、limit 5、标题档。历史教训：阈值每降一次都是真相关被拦的补救，漏召代价远大于多看两行标题。
+自动引导故障时记录安全错误并放行；已识别的写入在核验失败时拒绝。所有 hook 用 exit 0 和 Kimi 协议表达结果。HTTP 采用客户端超时，不重试写入；PreToolUse 核验总预算为 16 秒，宿主 hook 上限为 20 秒。
 
-## 卸载
+## 测试与发布
 
-```text
-/plugins remove respire
+```sh
+python3 scripts/validate_plugin.py
+python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+bash tests/test_hooks.sh
+bash tests/test_hooks.sh --store
 ```
 
-## 设计要点
+Shell 入口调用同一套离线单元测试；兼容参数 `--store` 也不访问真实库。测试启动临时回环 HTTP Runtime，检查真实 HTTP 请求、凭据零调用、认证/scope/父节点失败、六类工具与 Shell 守卫、Stop 状态和发布策略。子进程审计拒绝 hook 再启动子进程、连接非测试端点或直接读取账号配置。测试不依赖真实账号，也不清理真实记忆。
 
-- **fail-open for automatic guidance**: guidance errors remain silent and exit 0; identified PreToolUse memory writes deny on guard or parent-verification errors. Denial messages never echo command contents.
-- **Kimi 适配点**（相对 dimcode/qoder/workbuddy  siblings）：
-  - SessionStart 是观察型事件、**stdout 不进模型上下文**——Dim 系「SessionStart 注简则」方案在 Kimi 不可移植。替代：规则走 `systemPromptPath`（常驻系统提示）+ `sessionStart.skill`（每会话加载 playbook）；状态探测引导改**写 `.pending_nudge` 状态文件**，由首个 UserPromptSubmit 读出、删除并置顶带出
-  - Stop 阻断用 Kimi 文档 JSON：`hookSpecificOutput.permissionDecision:"deny"` + `permissionDecisionReason` 打 stdout、exit 0（与 fail-open 同路，不用 exit 2）
-  - hooks 直接内联在 `kimi.plugin.json`（hook cwd = 插件根，`./` 相对路径；无 hooks.json、无 statusMessage 字段）；事件名取 `KIMI_HOOK_EVENT` 环境变量，stdin `hook_event_name` 兜底
-  - 斜杠命令（`/skill:respire:respire`、`/respire:recall` 等）token 在召回前剥除，防命令名词面污染 query
-- **标题档注入**：`recall --titles` 只回 id/score/title，正文交 `show` 按需拉取；`superseded_by` 标「已被取代」
-- **先判后存**：前缀 hook 零写入；模型读策略与候选正文后决断，新增 important 必须有已读且合理的父节点，无合适父节点则保持 pending。
-- **包内自检**：`python3 scripts/validate_plugin.py`（结构/清单/hooks 形状/可编译/fail-open/阻断 JSON/敏感扫描），分发前必跑
+CI 在 Linux、Windows、macOS 上运行校验和单元测试。发布脚本只归档指定提交；ZIP 校验要求包含 vendored 客户端，恢复发布不覆盖冲突资产。仓库没有单独的 `package.sh`，打包入口为 `scripts/release.py prepare`。本地测试不调用发布入口，以免归档旧 HEAD 而误称覆盖未提交改动。
 
-## 已知边界
+## 验证边界
 
-- **真机安装加载未在本仓 CI 验证**：清单与 hooks 形状按官方文档（2026-10-23 核对）静态对齐，`/plugins install` 后的真实加载路径以你本机实测为准
-- **召回质量是引擎上限**：用词鸿沟下 BGE-M3 可能漏召真条——简则已约束模型「命中不贴题换词补查」（同义词/上位词/英文词分路）
-- **冷启动窗**：runtime 冷启＋模型加载实测 7s+，故 hook timeout 20s、recall 14s、probe 10s；探测失败时引导段落带冷启动诊断
-- **SessionStart matcher 仅 `startup|resume`**：Kimi 不支持 clear/compact 匹配；长会话压缩后若简则丢失，`/reload` 或新会话即复
-- **留痕**：`hooks/hook.log` 每事件一行（ts/ev/out/ms/d 含 query 摘要），按行复盘「灵不灵」
-
-## 测试
-
-```bash
-python3 scripts/validate_plugin.py   # 包结构自检（Kimi 清单/hooks 形状/可编译/阻断 JSON/敏感扫描）
-bash tests/test_hooks.sh             # 行为只读断言（探测/挂起引导带出/召回/剥前缀/清洗/节流），不碰库
-bash tests/test_hooks.sh --store     # 兼容旧参数，前缀仍不写库
-```
-
-rsrs 无 data-dir 隔离（runtime 单例＋全局 client.json），故前缀测试始终不写库，旧 --store 参数只验证 pending 交接。
+本仓离线测试不能替代真实 Kimi 安装、宿主事件分发、解释器选择、模型终止或真实 Runtime 验收。守卫也不是通用 Shell 沙箱：别名、任意脚本、隐藏外部调用和不触发 PreToolUse 的工具超出其可见范围。客户端的 health 预检不能单独消除账号切换竞态，最终仍依赖 Runtime 对 `expected_scope` 的原子校验。敏感信息扫描属于启发式检查。
 
 ## License
 
 MIT
-# CI 与发布维护
-
-GitHub Actions 在 Linux、Windows、macOS 上运行结构校验、临时桩行为及发布策略测试；不执行旧完整脚本中的真实引擎探测或数据库操作。测试要求普通输入正向调用、死桩负对照、凭据零调用、防重入和节流、挂起引导消费、版本一致性，以及从原脚本单独提取的 `probe_cleanup` 回执兼容检查。清理测试只调用临时记录桩的 `forget`，不会删除真实记录。
-
-通过审核后的 `vMAJOR.MINOR.PATCH` 标签触发发布，ZIP 保留插件根目录布局并附带 SHA256SUMS。安装仍使用本文原有仓库安装说明。恢复已存在标签时，从 main 手动运行工作流并提供标签及其完整提交 SHA；只归档该提交，不移动标签，不覆盖冲突资产。构建默认只读，写权限仅在受控发布 job 内使用仓库 GITHUB_TOKEN，无新增 secret。
-
-这些测试不能代替真实 Kimi 宿主、安装后的解释器回退或真实引擎验收；任何版本或回执兼容测试失败都阻止发布。
-
-### PreToolUse write guard
-
-Real shell redirections are removed before identifying the executable and subcommand; quoted text stays an argument. Every `remember --merge-ids` requires an explicit verified parent, including trivial merges because source importance can be inherited. Before `update --importance important`, the hook reads the target and verifies its existing non-empty parent; attach a root record before promoting it.
-
-Before visible Bash calls, the hook parses literal rsrs remember/update/attach arguments and every command in a sequence. It rejects force bypasses, important creation without a parent, explicit empty or invalid parents, and identified dynamic or wrapped memory writes. Use one explicit literal command when parsing is refused. Non-memory commands and read-only calls remain silent.
-
-A non-empty parent must be an ID that an existing runner can verify with `rsrs --client-only show <id> --json`. Verification has a 16-second total budget inside the 20-second hook timeout; missing runners, errors, malformed receipts and timeouts deny the write and leave placement pending. No runtime is started and the hook never writes memory. Denials contain only static English guidance and exit 0, so the Python fallback cannot swallow them. Automatic guidance still honors the enabled switch; this placement guard remains active while the hook component is installed.
-
-Host-visible `memory_remember`, `memory_update` and `memory_attach` MCP names, including `mcp__<server>__memory_*`, are denied because the hook cannot bind an arbitrary MCP server to the local target profile. Use an explicit rsrs command through the guarded shell instead. This is not a general shell sandbox: aliases, arbitrary external scripts, hidden API calls and tools that do not emit PreToolUse remain outside its visibility. A verified parent exists; the model must still read its full body and judge relevance before writing. Actual model termination and installation behavior require host verification.
-
-### Stop verification boundary
-
-Stop never queries the engine and can deny only once until a new non-internal UserPromptSubmit rearms its session latch. Internal `skip_prefixes` inputs do not rearm it; `/nomem` remains a real input. No undocumented request-ID field is assumed: an older host replaying UserPromptSubmit without a stable request identity is treated as another delivery. Real host event dispatch and model termination have not been independently tested.
