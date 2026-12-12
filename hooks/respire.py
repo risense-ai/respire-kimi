@@ -545,7 +545,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
             r"(?:--header=|-[sfS]*H)?(?i:Authorization):\s*Bearer \$(?:RSRS_RPC_TOKEN|\{RSRS_RPC_TOKEN\})",
             token[0]) for token in segment)
         dynamic |= cmd_shell and any(re.search(r"%[^%]+%|![^!]+!", value) for value in values)
-        if (memory_reference or http_command) and shell == "sed":
+        if memory_reference and shell == "sed":
             scripts, has_script = [], False
             i = shell_index + 1
             while i < len(values):
@@ -574,7 +574,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 i += 1
             if any(re.search(r"(?:\b|\d)e(?:\s|;|$)|(?:^|\d)e", script) for script in scripts):
                 raise ValueError("mutating inspector command")
-        if (memory_reference or http_command) and (
+        if memory_reference and (
                 (shell == "awk" and re.search(r"\bsystem\s*\(", probe))
                 or (shell == "git" and re.search(r"\balias\.[^=\s]+=!", probe))
                 or (shell == "find" and any(value in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for value in values))):

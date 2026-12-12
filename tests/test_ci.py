@@ -597,6 +597,8 @@ class WriteGuard(RuntimeCase):
                         "sed -i 's/x/y/' node.js",
                         'find . -delete http.log',
                         "git config alias.x '!rm' http.log",
+                        "sed -i 's|curl|curl -s|' notes.md",
+                        "find . -name 'curl*' -delete",
                         'grep -rn "/v1/memories" "$DIR"',
                         *(f'{tool} /v1/memories "$DIR"' for tool in (
                             'rg', 'cat', 'head', 'tail', 'less', 'ls', 'find', 'jq',
