@@ -513,6 +513,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 shell_index += 2 if value in option_args else 1
             while shell_index < len(values) and re.match(r"[A-Za-z_]\w*=", values[shell_index]):
                 shell_index += 1
+        wrapped = False
         if shell in ("bash", "sh", "dash", "zsh", "ash", "cmd", "powershell", "pwsh"):
             i = shell_index + 1
             while i < len(values) - 1:
@@ -523,23 +524,86 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                     payload = " ".join(values[i + 1:]) if shell in ("cmd", "powershell", "pwsh") else values[i + 1]
                     if _memory_writes(payload, cmd_shell=shell == "cmd"):
                         raise ValueError("wrapped memory request")
+                    wrapped = not any(token[1] or token[2] for token in segment)
                     break
                 if value == "--" or not value.startswith(("-", "+", "/")):
                     break
                 i += 2 if value in ("--rcfile", "--init-file", "-o", "+o", "-O", "+O") or value.lower() in (
                     "-executionpolicy", "-inputformat", "-outputformat", "-workingdirectory",
                     "-configurationname", "-version", "-windowstyle") else 1
+        if wrapped:
+            continue
         probe = unquote(" ".join(values)).translate(str.maketrans("", "", "'\"\\"))
         memory_reference = "/v1" in probe and "memories" in probe
         http_command = re.search(r"\b(?:curl|wget)(?:\.exe)?\b", probe, re.I)
         dynamic = any(token[1] and not re.fullmatch(
             r"(?:--header=|-[sfS]*H)?(?i:Authorization):\s*Bearer \$(?:RSRS_RPC_TOKEN|\{RSRS_RPC_TOKEN\})",
             token[0]) for token in segment)
-        if http_command and (memory_reference or "15169" in probe or "RSRS_" in probe) and (
-                dynamic
-                or (cmd_shell and any(re.search(r"%[^%]+%|![^!]+!", value) for value in values))
-                # Only flags without arguments can precede -K; -dOK is a body.
-                or any(re.match(r"--config(?:=|$)|-[012346aBfgGijIJklLMnNOpqRsSvVZ#:]*K", value) for value in values)):
+        dynamic |= cmd_shell and any(re.search(r"%[^%]+%|![^!]+!", value) for value in values)
+        if shell == "sed":
+            scripts, has_script = [], False
+            i = shell_index + 1
+            while i < len(values):
+                value = values[i]
+                if value == "--":
+                    if not has_script and i + 1 < len(values):
+                        scripts.append(values[i + 1])
+                    break
+                option = re.match(r"-(?:[^-efi]*([efi])|-(expression|file|in-place)(?:=|$))(.*)", value)
+                if option:
+                    flag = option[1] or option[2]
+                    if flag in ("i", "in-place"):
+                        raise ValueError("mutating inspector command")
+                    argument = option[3]
+                    if not argument:
+                        i += 1
+                        if i == len(values):
+                            raise ValueError("missing sed script argument")
+                        argument = values[i]
+                    if flag in ("e", "expression"):
+                        scripts.append(argument)
+                    has_script = True
+                elif not value.startswith("-") and not has_script:
+                    scripts.append(value)
+                    has_script = True
+                i += 1
+            if any(re.search(r"(?:\b|\d)e(?:\s|;|$)|(?:^|\d)e", script) for script in scripts):
+                raise ValueError("mutating inspector command")
+        if ((shell == "awk" and re.search(r"\bsystem\s*\(", probe))
+                or (shell == "git" and re.search(r"\balias\.[^=\s]+=!", probe))
+                or (shell == "find" and any(value in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for value in values))):
+            raise ValueError("mutating inspector command")
+        if shell in ("grep", "rg", "cat", "git", "head", "tail", "less", "ls", "find", "jq", "sed", "awk") and not (
+                dynamic or any(token[2] for token in segment)
+                or (shell in ("git", "find", "jq", "sed", "awk") and (
+                    http_command or re.search(r"\b(?:system|exec|eval|python[\d.]*|node|sh|bash|cmd|powershell|pwsh)\b", probe)))):
+            continue
+        # Only flags without arguments can precede an indirect input; -dOK is a body.
+        indirect = any(re.match(
+            r"--config(?:=|$)|-[012346aBfgGijIJklLMnNOpqRsSvVZ#:]*K"
+            if shell == "curl" else
+            r"--(?:config|input-file|post-file|body-file)(?:=|$)|-[a-zA-Z]*i",
+            value) for value in values) if shell in ("curl", "wget") else False
+        write_shaped, dynamic_url, option_argument = False, False, False
+        for i in range(shell_index + 1, len(values)):
+            value = values[i]
+            if option_argument:
+                option_argument = False
+                continue
+            expanded = segment[i][1] or (cmd_shell and re.search(r"%[^%]+%|![^!]+!", value))
+            dynamic_url |= bool(expanded and (not value.startswith("-") or value.startswith("--url=")))
+            request = re.match(r"(?:--(?:request|method)=|-[012346aBfgGijIJklLMnNOpqRsSvVZ#:]*X)(.*)", value)
+            method = request[1] if request else "GET"
+            if value in ("--request", "--method") or (request and not method):
+                method = values[i + 1] if i + 1 < len(values) else ""
+            body = re.match(
+                r"--(?:data[^=]*|json|form|form-string|upload-file|post-data|body-data)(?:=|$)"
+                r"|-[012346aBfgGijIJklLMnNOpqRsSvVZ#:]*[dFT]", value)
+            write_shaped |= method.upper() != "GET" or bool(body)
+            option_argument = bool((request and not request[1]) or (body and body.end() == len(value) and "=" not in value)
+                                   or value in ("--request", "--method", "-H", "--header", "-o", "--output"))
+        if http_command and (indirect or (dynamic_url and write_shaped) or (dynamic and (
+                memory_reference or "15169" in probe or "RSRS_" in probe))):
             raise ValueError("opaque HTTP request")
         if not any("/v1/memories" in posixpath.normpath(unquote(value)) for value in values):
             if memory_reference and (http_command or re.fullmatch(
@@ -561,7 +625,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 continue
             if argument.startswith("--"):
                 option, separator, value = argument.partition("=")
-                if option in ("--silent", "--show-error", "--fail", "--fail-with-body", "--no-progress-meter") and not separator:
+                if option in ("--silent", "--show-error", "--fail", "--fail-with-body", "--no-progress-meter", "--include") and not separator:
                     i += 1
                     continue
                 if option not in ("--request", "--header", "--data", "--data-raw", "--data-binary", "--json", "--url", "--output"):
@@ -574,7 +638,7 @@ def _memory_writes(command: str, *, cmd_shell: bool = False) -> list:
                 options, j = [], 1
                 while j < len(argument):
                     flag = argument[j]
-                    if flag in "sfS":
+                    if flag in "sfSi":
                         j += 1
                         continue
                     if flag not in "XHdo":

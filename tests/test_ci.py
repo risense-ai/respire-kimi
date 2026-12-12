@@ -348,6 +348,8 @@ class WriteGuard(RuntimeCase):
 
     def test_read_only_requests_do_not_check_parents(self):
         for command in (f'curl {self.url}/v1/memories', f'curl -XGET {self.url}/v1/memories/{ID}',
+                        f'curl -i {self.url}/v1/memories', f'curl -sSi {self.url}/v1/memories',
+                        f'curl --include {self.url}/v1/memories',
                         f"curl --json '{{}}' {self.url}/v1/memories/recall",
                         f"curl --json '{{}}' {self.url}/v1/memories/candidates"):
             self.assertEqual(self.guard(command), '')
@@ -454,10 +456,115 @@ class WriteGuard(RuntimeCase):
 
     def test_http_configs_without_literal_memory_path_deny(self):
         for client in ('curl', 'curl.exe', '/usr/bin/curl', 'wget', 'wget.exe'):
-            for flags in ('-K cfg', '-Kcfg', '-sSKcfg', '-vKcfg', '-4Kcfg', '--config cfg', '--config=cfg'):
+            flags_list = ('--config cfg', '--config=cfg')
+            if 'curl' in client:
+                flags_list += ('-K cfg', '-Kcfg', '-sSKcfg', '-vKcfg', '-4Kcfg')
+            for flags in flags_list:
                 with self.subTest(client=client, flags=flags):
                     self.assertTrue(self.denied(self.guard(f'{client} {flags} http://127.0.0.1:15169/')))
         self.assertTrue(self.denied(self.guard('echo safe; curl -K cfg "$RSRS_RPC_URL"')))
+        self.assertEqual(self.requests, [])
+
+    def test_http_file_indirection_without_memory_signals_deny(self):
+        for client, flags_list in (
+                ('curl', ('-K cfg', '-Kcfg', '-sSKcfg', '--config cfg', '--config=cfg')),
+                ('wget', ('-i urls', '-iurls', '--input-file urls', '--input-file=urls',
+                          '--config cfg', '--config=cfg', '--post-file body', '--post-file=body',
+                          '--body-file body', '--body-file=body'))):
+            for flags in flags_list:
+                for target in ('', ' https://example.invalid/'):
+                    with self.subTest(client=client, flags=flags, target=target):
+                        self.assertTrue(self.denied(self.guard(f'{client} {flags}{target}')))
+        self.assertEqual(self.requests, [])
+
+    def test_dynamic_v1_write_options_without_literal_memories_deny(self):
+        for client, flags in (('curl', '-d {}'), ('curl', '-sSd{}'),
+                              ('curl', '--data-raw={}'), ('curl', '--data-binary {}'),
+                              ('curl', '--json {}'), ('curl', '-F key=value'),
+                              ('curl', '-T body'), ('curl', '-X POST'),
+                              ('curl', '-sSXDELETE'), ('curl', '--request PATCH'),
+                              ('curl', '--request=POST'), ('wget', '--post-data=body')):
+            for url in ('"https://example.invalid/v1/${a}${b}"',
+                        '"https://example.invalid/v1/$endpoint"'):
+                with self.subTest(client=client, flags=flags, url=url):
+                    self.assertTrue(self.denied(self.guard(f'{client} {flags} {url}')))
+        for command in ('a=mem; b=ories; curl -d {} "https://example.invalid/v1/${a}${b}"',
+                        "cmd /c 'curl -XPOST https://example.invalid/v1/%a%%b%'",
+                        "cmd /v:on /c 'curl -XPOST https://example.invalid/v1/!a!!b!'",
+                        "sh -c 'curl --json {} https://example.invalid/v1/${a}${b}'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.guard(command)))
+        self.assertEqual(self.requests, [])
+
+    def test_dynamic_write_urls_across_segments_deny(self):
+        for client, flags in (('curl', '-XPOST -d {}'), ('curl', '--form key=value'),
+                              ('curl', '--form=key=value'), ('curl', '--form-string key=value'),
+                              ('curl', '--upload-file body'), ('curl', '--upload-file=body'),
+                              ('curl', '--data-urlencode key=value'), ('curl', '--request=PATCH'),
+                              ('wget', '--post-data=body'), ('wget', '--body-data body'),
+                              ('wget', '--body-data=body'), ('wget', '--method POST'),
+                              ('wget', '--method=POST'), ('wget', '--method=DELETE')):
+            for url in ('"$A$B"', '"${A}${B}"'):
+                command = f'A=/v1; B=/memories; {client} {flags} {url}'
+                for key in ('command', 'cmd', 'script'):
+                    with self.subTest(command=command, key=key):
+                        self.assertTrue(self.denied(self.guard(**{key: command})))
+        for command in ('curl -XPOST --json \'{}\' "$b/"',
+                        'curl -XPOST --json \'{}\' "${base}/"',
+                        'curl -XPOST --json \'{}\' "$(printf %s https://example.invalid/)"',
+                        'curl -XPOST --json \'{}\' `printf https://example.invalid/`',
+                        'curl --url="$A$B" --form key=value',
+                        'curl --url "$A$B" --upload-file body',
+                        "sh -c 'A=/v1; B=/memories; curl -XPOST -d {} \"$A$B\"'",
+                        "cmd /c 'set A=/v1 & set B=/memories & curl -XPOST -d {} %A%%B%'",
+                        "cmd /v:on /c 'curl -XPOST -d {} !A!!B!'",
+                        'wget --post-data=body "$b/"'):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.guard(command)))
+        self.assertEqual(self.requests, [])
+
+    def test_mutating_inspectors_deny(self):
+        for command in ("awk 'BEGIN {system(\"touch marker\")} /memories/' /v1/input",
+                        "awk -v a=/v1 -v b=memories 'BEGIN {system(\"touch marker\")}'",
+                        r"sed -n '/\/v1\/memories/e touch marker' README.md",
+                        r"sed -n 's#/v1/memories#value#e' README.md",
+                        "sed -n '1e touch marker' docs/v1/memories.txt",
+                        "sed '1etouch marker' docs/v1/memories.txt",
+                        "sed -n -e '1etouch marker' docs/v1/memories.txt",
+                        "sed -n -e'1etouch marker' docs/v1/memories.txt",
+                        'sed -i s/a/b/ docs/v1/memories.txt',
+                        'sed --in-place=.bak s/a/b/ docs/v1/memories.txt',
+                        'git -c alias.inspect=!touch inspect docs/v1/memories.txt',
+                        "git -c 'alias.inspect=!touch marker' inspect /v1/ memories",
+                        'find docs/v1/memories -delete',
+                        'find . -path /v1/ -name memories -delete',
+                        'find docs/v1/memories -execdir touch marker \\;',
+                        "env sed -i s/a/b/ docs/v1/memories.txt",
+                        "sh -c 'find docs/v1/memories -delete'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.guard(command)))
+        self.assertEqual(self.requests, [])
+
+    def test_read_only_memory_path_inspection_passes(self):
+        for command in ('grep -n /v1/memories README.md', 'rg -F /v1/memories .',
+                        'cat docs/v1/memories.txt', 'git grep /v1/memories',
+                        'head docs/v1/memories.txt', 'tail docs/v1/memories.txt',
+                        'less docs/v1/memories.txt', 'ls docs/v1/memories',
+                        'find . -path "*/v1/memories*"', 'jq . docs/v1/memories.json',
+                        r"sed -n '/\/v1\/memories/p' README.md",
+                        "sed -n -e '/v1/memories/p' README.md",
+                        "sed -n -e'/v1/memories/p' README.md",
+                        r"awk '/\/v1\/memories/ {print}' README.md",
+                        'env rg -F /v1/memories .',
+                        "sh -c 'git grep /v1/memories'",
+                        'rg /v1/memories . | head -n 5',
+                        'rg -i curl docs/v1/memories.txt'):
+            for key in ('command', 'cmd', 'script'):
+                with self.subTest(command=command, key=key):
+                    self.assertEqual(self.guard(**{key: command}), '')
+        self.assertTrue(self.denied(self.guard('rg /v1/memories .; curl -K cfg')))
+        self.assertTrue(self.denied(self.guard('find /v1/memories -exec curl -K cfg \\;')))
+        self.assertTrue(self.denied(self.guard("awk 'BEGIN {system(\"curl -d {} /v1/memories\")}'")))
         self.assertEqual(self.requests, [])
 
     def test_http_interpolation_with_memory_signals_deny(self):
@@ -538,17 +645,23 @@ class WriteGuard(RuntimeCase):
                 self.assertEqual(self.guard(command), '')
         self.assertEqual(self.requests, [])
 
-    def test_unrelated_dynamic_http_and_configs_pass(self):
+    def test_dynamic_v1_get_requests_pass(self):
+        for flags in ('', '-XGET', '-X GET', '-sSXGET', '-sSX GET', '--request=GET', '--request GET'):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.guard(f'curl {flags} "https://example.invalid/v1/$endpoint"'), '')
+        self.assertEqual(self.requests, [])
+
+    def test_unrelated_dynamic_http_passes(self):
         for command in ('curl -s https://api.example.com/repos/$ID',
                         'curl -s "https://api.example.com/repos/${ID}"',
                         'wget "https://api.example.com/repos/$ID"',
-                        'curl -K cfg', 'wget --config cfg',
-                        'curl -XPOST --json \'{}\' "$b/"',
-                        'curl -XPOST --json \'{}\' "${base}/"',
-                        'curl -XPOST --json \'{}\' "https://example.invalid/v1/$endpoint"',
-                        'curl -XPOST --json \'{}\' "$(printf %s https://example.invalid/)"',
-                        'curl -XPOST --json \'{}\' `printf https://example.invalid/`',
-                        'wget --post-data=body "$b/"',
+                        'curl -i https://example.invalid/',
+                        'curl -si https://example.invalid/',
+                        'curl --include https://example.invalid/',
+                        'curl --data "$body" https://example.invalid/',
+                        'curl --header "$header" https://example.invalid/',
+                        'curl -XPOST --json \'$literal\' https://example.invalid/',
+                        'curl -XPOST --json \'{}\' \'$literal\'',
                         "bash -lc 'curl -s https://api.example.com/repos/$ID'",
                         "cmd /c 'curl https://api.example.com/repos/%ID%'",
                         'echo /v1/ memories; curl https://api.example.com/repos/$ID'):
