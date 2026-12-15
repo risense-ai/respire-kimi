@@ -67,6 +67,7 @@ REQUIRED = [
     "kimi.plugin.json",
     "SYSTEM.md",
     "hooks/respire.py",
+    "hooks/respire_runtime.py",
     "hooks/respire.config.example.json",
     "skills/respire/SKILL.md",
     "commands/recall.md",
@@ -197,7 +198,8 @@ if skill:
 
 # 主脚本可编译 + 铁律在（fail-open 恒 exit 0；Kimi Stop 阻断 JSON 形状在源码中）
 try:
-    py_compile.compile(os.path.join(ROOT, "hooks/respire.py"), doraise=True)
+    for module in ("hooks/respire.py", "hooks/respire_runtime.py"):
+        py_compile.compile(os.path.join(ROOT, module), doraise=True)
     ok("respire.py compiles")
 except Exception as e:
     fail(f"respire.py compile: {e}")
@@ -211,6 +213,12 @@ if src:
         fail('respire.py must contain the Kimi block shape "permissionDecision": "deny"')
     else:
         ok("Kimi deny JSON present")
+    if re.search(r"\b(?:subprocess|run_rsrs|find_rsrs)\b|/api/rpc|cli\.exec|agent\.json", src):
+        fail("hook must use Runtime /v1 only, without legacy transports or account-file reads")
+    elif "from respire_runtime import RuntimeClient" not in src:
+        fail("hook must import the vendored RuntimeClient")
+    else:
+        ok("Runtime-only hook transport")
 
 # 宿主特异目录禁入（Kimi 版单一 kimi.plugin.json，不携带其他宿主清单）
 for d in (".codex-plugin", ".claude-plugin", ".qoder-plugin", ".codebuddy-plugin"):

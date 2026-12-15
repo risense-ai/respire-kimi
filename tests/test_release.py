@@ -19,8 +19,8 @@ def package(version='0.1.1', comment=SHA, extra=None):
     with zipfile.ZipFile(buffer, 'w') as archive:
         archive.comment = comment.encode()
         archive.writestr('kimi.plugin.json', json.dumps({'name':'respire','version':version}))
-        archive.writestr('hooks/respire.py', 'VERSION = "' + version + '"\n')
-        for name in ('SYSTEM.md','README.md','LICENSE','skills/respire/SKILL.md','commands/recall.md','commands/store.md','commands/sync.md'):
+        archive.writestr('hooks/respire.py', 'VERSION = "' + version + '"\r\n')
+        for name in ('SYSTEM.md','README.md','LICENSE','hooks/respire_runtime.py','hooks/respire.config.example.json','skills/respire/SKILL.md','commands/recall.md','commands/store.md','commands/sync.md'):
             archive.writestr(name, '{}')
         if extra:
             # ZipInfo's constructor normalizes backslashes on Windows. Set the
@@ -35,6 +35,15 @@ def package(version='0.1.1', comment=SHA, extra=None):
 class ReleasePolicy(unittest.TestCase):
     def test_valid_exact_archive(self):
         release.verify_zip(package(), 'v0.1.1', SHA)
+        for required in ('hooks/respire_runtime.py', 'hooks/respire.config.example.json'):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(package())) as source, zipfile.ZipFile(buffer, 'w') as target:
+                target.comment = source.comment
+                for name in source.namelist():
+                    if name != required:
+                        target.writestr(name, source.read(name))
+            with self.assertRaises(KeyError):
+                release.verify_zip(buffer.getvalue(), 'v0.1.1', SHA)
 
     def test_wrong_version_or_commit_is_rejected(self):
         for data in (package('0.1.0'), package(comment='a' * 40)):
