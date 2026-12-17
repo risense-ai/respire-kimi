@@ -261,7 +261,7 @@ def do_recall(runtime: RuntimeClient, prompt: str, cfg: dict) -> str:
         return ""
     return "\n".join([
         f"【respire · auto-recall】matched {len(lines)} item(s) (title tier; "
-        "read bodies via Runtime /mcp or GET /v1/memories/{id}; scores are relevance, not confidence):",
+        "read full bodies via GET /v1/memories/{id} for exact-revision verification, or Runtime /mcp for read-only lookup; scores are relevance, not confidence):",
         *lines,
     ])
 
@@ -323,9 +323,9 @@ def _prepend(nudge: str, body: str) -> str:
 
 
 STORE_PENDING = """[respire · store pending] Nothing was written. This prefix requests memory storage ONLY: store the supplied facts; DO NOT execute engineering tasks described in them.
-You MUST read GET /v1/prompt and /v1/agent-config, recall candidates, and read every same-subject candidate's full body via Runtime /mcp or GET /v1/memories/{id} BEFORE deciding. Evaluate update > merge > attach > new in that order; DO NOT create duplicate same-topic siblings or leave candidates unresolved.
+You MUST read GET /v1/prompt and /v1/agent-config, recall candidates, and read every same-subject candidate's full body via GET /v1/memories/{id} BEFORE deciding (governed writes go strictly through HTTP /v1/*). Abort writes if any show is truncated/failed or Runtime returns 503 index_pending (never treat unindexed responses as empty). Evaluate update > merge > attach > new in that order (passing expected_revision when updating atomically and inspecting descendants before merging); DO NOT create duplicate same-topic siblings or leave candidates unresolved. If Runtime returns 422 candidate_review_required, inspect candidates/show and pass exact_revision or use update/merge.
 Create a new important record ONLY AFTER reading the full body of a real, relevant parent; supply parent_id. Without a suitable parent, keep the request pending and explain why. DO NOT guess a parent, force placement, or downgrade important facts to trivial.
-Use one matter per record and a complete subject + action + result fact-sentence title, with literal engine-policy body markers.
+Use one matter per record and a complete subject + action + result fact-sentence title, with literal body markers 【Cause】, 【Action】, 【Result】 on separate lines (and 【Trigger】 for confirmed task dates/prerequisites; legacy 【原因】【操作】【结果】【触发】 remain readable on recall).
 Confirm storage ONLY from a valid write receipt and read-back of the written id, title and full body. If an issued write has an unknown outcome, DO NOT retry automatically or claim success; inspect GET /v1/memories/receipts/{operationId} and GET /v1/memories/{id} read-only. Read-only, paused and disabled memory policies still apply."""
 
 STORE_NUDGE = "Memory check (automatic, once): if this turn produced new facts, decisions, agreements, lessons or pitfalls, store them before finishing. " + STORE_PENDING.split("\n", 1)[1] + " With no new facts, end without repeating the answer. End after storing or reporting unresolved pending placement."
