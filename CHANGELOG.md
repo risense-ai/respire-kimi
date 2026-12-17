@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.10 — 2026-12-17
+
+- Migrate hooks off `rsrs` CLI to direct Runtime `/v1/*` HTTP API (`respire_runtime.py`).
+- Fix empty-body `DELETE /v1/memories/{id}` scope verification in `respire_runtime.py` so deletions do not inject a JSON body.
+
 ## 0.1.9 — 2026-11-03
 
 - Migrate the documented engine install entry from the deprecated `@rsrsai/cli` package to `rsrs-cli` in the README; the `rsrs` command name is unchanged.

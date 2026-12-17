@@ -1,6 +1,6 @@
 {
   "name": "respire",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Respire Runtime memory for Kimi Code: title-tier recall over /v1, model-managed storage with placement checks, and request-scoped wrap-up guidance. Host Runtime provides /mcp and /v1 APIs.",
   "keywords": ["memory", "respire", "runtime", "recall", "hooks", "local-first"],
   "author": "risense-ai",
