@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from respire_runtime import RuntimeClient, contains_secret
 
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 
 # HTTP deadlines leave room for hook output inside the host's 20-second limit.
 RECALL_T = 14
